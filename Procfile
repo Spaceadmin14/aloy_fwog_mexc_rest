@@ -1,1 +1,1 @@
-worker: python aloy_nos_mexc_rest.py
+worker: python aloy_fwog_mexc_rest.py

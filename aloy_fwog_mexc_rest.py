@@ -23,16 +23,16 @@ except Exception:
 # ──────────────────────────────────────────────────────────────
 # Configuration – tweak these as needed
 # ──────────────────────────────────────────────────────────────
-SYMBOL = os.getenv("MEXC_SYMBOL", "NOS/USDT")
+SYMBOL = os.getenv("SYMBOL", "FWOG/USDT")
 
 SPREAD_THRESHOLD_PCT = float(os.getenv("SPREAD_THRESHOLD_PCT", "1")) / 100  # 1%
 CHECK_INTERVAL_SEC = 0.1  # 0.1 seconde entre les vérifications (ultra rapide)
-ORDER_VALUE_USDT_BUY = float(os.getenv("ORDER_VALUE_USDT_BUY", "1.50"))  # buy side order USDT value
-ORDER_VALUE_USDT_SELL = float(os.getenv("ORDER_VALUE_USDT_SELL", "1.50"))  # sell side order USDT value
+ORDER_VALUE_USDT_BUY = float(os.getenv("ORDER_VALUE_USDT_BUY", "1.01"))  # buy side order USDT value
+ORDER_VALUE_USDT_SELL = float(os.getenv("ORDER_VALUE_USDT_SELL", "1.01"))  # sell side order USDT value
 
 # Read credentials from env-vars for safety (never hard-code keys)
-API_KEY = "mx0vglRzl0hnDcxPds"
-API_SECRET = "d5808e518f084f4f903a04478fcb4c50"
+API_KEY = os.getenv("MEXC_API_KEY")
+API_SECRET = os.getenv("MEXC_SECRET")
 
 # Global flag for graceful shutdown
 shutdown_requested = False
@@ -100,7 +100,7 @@ async def _cancel_all_orders(mexc, symbol: str) -> None:
         print(f"[CRITICAL] Cancelling ALL orders on {symbol} to reset state")
         open_orders = await mexc.fetch_open_orders(symbol)
         cancelled_count = 0
-        
+
         for order in open_orders:
             try:
                 await mexc.cancel_order(order["id"], symbol)
@@ -108,25 +108,25 @@ async def _cancel_all_orders(mexc, symbol: str) -> None:
                 cancelled_count += 1
             except Exception as e:
                 print(f"[ERROR] Failed to cancel order {order['id']}: {e}")
-        
+
         if cancelled_count > 0:
             print(f"[CRITICAL] Cancelled {cancelled_count} orders total")
             await asyncio.sleep(0.05)  # Wait for cancellations to process (faster)
         else:
             print(f"[INFO] No orders found to cancel on {symbol}")
-            
+
     except Exception as e:
         print(f"[ERROR] Error in _cancel_all_orders: {e}")
 
 async def _order_watcher(mexc, symbol: str, state: Dict[str, Optional[float]]) -> None:
     """Keeps *state* up-to-date with order status using REST API."""
     global shutdown_requested
-    
+
     while not shutdown_requested:
         try:
             # Fetch open orders via REST API instead of WebSocket
             open_orders = await mexc.fetch_open_orders(symbol)
-            
+
             # STRICT VERIFICATION: Ensure only 2 orders maximum
             our_orders = []
             for order in open_orders:
@@ -134,15 +134,15 @@ async def _order_watcher(mexc, symbol: str, state: Dict[str, Optional[float]]) -
                     our_orders.append(("buy", order["id"]))
                 elif order["side"] == "sell" and order["id"] == state.get("ask_order_id"):
                     our_orders.append(("sell", order["id"]))
-            
+
             # CRITICAL: If more than 2 orders found, cancel extras
             if len(our_orders) > 2:
                 print(f"[CRITICAL] Found {len(our_orders)} orders! Cancelling ALL orders to reset...")
                 print(f"[CRITICAL] Our orders: {our_orders}")
-                
+
                 # Cancel ALL orders and reset state completely
                 await _cancel_all_orders(mexc, symbol)
-                
+
                 # Reset state completely
                 state["bid_order_id"] = None
                 state["ask_order_id"] = None
@@ -150,32 +150,32 @@ async def _order_watcher(mexc, symbol: str, state: Dict[str, Optional[float]]) -
                 state["ask_price_live"] = None
                 print("[CRITICAL] State reset - will recreate orders")
                 continue
-            
+
             # Update state based on open orders
             bid_found = False
             ask_found = False
-            
+
             for order in open_orders:
                 if order["side"] == "buy" and order["id"] == state.get("bid_order_id"):
                     bid_found = True
                 elif order["side"] == "sell" and order["id"] == state.get("ask_order_id"):
                     ask_found = True
-            
+
             # Clear state if orders are no longer open
             if not bid_found and state.get("bid_order_id"):
                 print(f"[INFO] Bid order {state['bid_order_id']} no longer open")
                 state["bid_order_id"] = None
                 state["bid_price_live"] = None
-                
+
             if not ask_found and state.get("ask_order_id"):
                 print(f"[INFO] Ask order {state['ask_order_id']} no longer open")
                 state["ask_order_id"] = None
                 state["ask_price_live"] = None
-                
+
             # Log current order count
             current_count = len([o for o in [state.get("bid_order_id"), state.get("ask_order_id")] if o is not None])
             print(f"[STATUS] Current active orders: {current_count}/2")
-                
+
         except Exception as e:
             if shutdown_requested:
                 break
@@ -192,8 +192,14 @@ def signal_handler(signum, frame):
 
 async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
     """Tighten bid/ask spread using REST API for order book data."""
-    
+
     global shutdown_requested
+
+    # Verify API credentials are configured
+    if not API_KEY or not API_SECRET:
+        print("[ERROR] MEXC_API_KEY and MEXC_SECRET environment variables must be set")
+        print("[ERROR] Please configure these variables in Railway or your .env file")
+        return
 
     while not shutdown_requested:
         mexc = None
@@ -253,12 +259,12 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
 
             async def _book_loop():
                 nonlocal updating_bid, updating_ask
-                
+
                 while not shutdown_requested:
                     try:
                         # Use REST API to fetch order book
                         ob = await mexc.fetch_order_book(symbol, limit=5)
-                        
+
                         if not ob["bids"] or not ob["asks"]:
                             print("[WARN] No order book data available")
                             await asyncio.sleep(CHECK_INTERVAL_SEC)
@@ -266,11 +272,11 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
 
                         best_bid = ob["bids"][0][0]
                         best_ask = ob["asks"][0][0]
-                        
+
                         # Analyser le 2ème ordre
                         second_bid = ob["bids"][1][0] if len(ob["bids"]) > 1 else best_bid
                         second_ask = ob["asks"][1][0] if len(ob["asks"]) > 1 else best_ask
-                        
+
 
                         print(f"[INFO] Best bid: {best_bid}, Best ask: {best_ask}")
                         print(f"[INFO] 2nd bid: {second_bid}, 2nd ask: {second_ask}")
@@ -278,7 +284,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                         # Vérifier si nos ordres sont vraiment les best bid/ask
                         our_bid_is_best = False
                         our_ask_is_best = False
-                        
+
                         # Vérification réelle : comparer nos ordres avec l'order book
                         if state["bid_price_live"] is not None and state["bid_order_id"] is not None:
                             # Notre ordre bid est-il le meilleur ? Vérification stricte
@@ -306,7 +312,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                                     state["bid_price_live"] = None
                                 except Exception as e:
                                     print(f"[ERROR] Failed to cancel outdated bid order: {e}")
-                                
+
                         if state["ask_price_live"] is not None and state["ask_order_id"] is not None:
                             # Notre ordre ask est-il le meilleur ? Vérification stricte
                             if state["ask_price_live"] == best_ask:  # Exactement égal au best ask
@@ -337,7 +343,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                         # Vérifier si le best bid/ask a changé significativement
                         bid_price_changed = False
                         ask_price_changed = False
-                        
+
                         if state["bid_price_live"] is not None and state["bid_order_id"] is not None:
                             # Si le best bid a augmenté, on peut placer notre ordre plus haut
                             if best_bid > state["bid_price_live"] + tick:
@@ -347,7 +353,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                             elif best_bid < state["bid_price_live"] - tick:
                                 bid_price_changed = True
                                 print(f"[OPPORTUNITY] Best bid decreased from {state['bid_price_live']} to {best_bid}")
-                                
+
                         if state["ask_price_live"] is not None and state["ask_order_id"] is not None:
                             # Si le best ask a augmenté, on peut placer notre ordre plus haut
                             if best_ask > state["ask_price_live"] + tick:
@@ -364,7 +370,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                             if second_bid > state["bid_price_live"] + tick:
                                 bid_price_changed = True
                                 print(f"[OPPORTUNITY] 2nd bid opportunity: {second_bid} vs our {state['bid_price_live']}")
-                                
+
                         if not our_ask_is_best and state["ask_price_live"] is not None and state["ask_order_id"] is not None:
                             # Si on peut être plus proche du 2ème ask
                             if second_ask > state["ask_price_live"] + tick:
@@ -381,7 +387,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                             # Si on est le best bid, se positionner exactement à 1 tick du 2ème bid
                             desired_bid_price = _round_to(second_bid + tick, price_prec)
                             print(f"[STRATEGY] Positioning bid exactly 1 tick above 2nd bid: {desired_bid_price}")
-                                
+
                         if our_ask_is_best:
                             # Si on est le best ask, se positionner exactement à 1 tick du 2ème ask
                             desired_ask_price = _round_to(second_ask - tick, price_prec)
@@ -398,7 +404,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                         ask_distance = abs(desired_ask_price - best_ask)
                         bid_distance_pct = (bid_distance / best_bid) * 100
                         ask_distance_pct = (ask_distance / best_ask) * 100
-        
+
                         print(f"[DISTANCE] Bid distance: {bid_distance:.6f} ({bid_distance_pct:.3f}%)")
                         print(f"[DISTANCE] Ask distance: {ask_distance:.6f} ({ask_distance_pct:.3f}%)")
                         print(f"[SPREAD] Your spread: {((desired_ask_price - desired_bid_price) / desired_bid_price) * 100:.3f}%")
@@ -425,7 +431,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                                         continue
                                 except Exception as e:
                                     print(f"[SAFETY] Error checking existing orders: {e}")
-                                
+
                                 updating_bid = True
                                 qty = _round_to(max(min_amount, ORDER_VALUE_USDT_BUY / desired_bid_price), amount_prec)
                                 print(f"[INFO] Creating bid order: {qty} @ {desired_bid_price}")
@@ -442,17 +448,17 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                                 try:
                                     open_orders = await mexc.fetch_open_orders(symbol)
                                     bid_order_exists = any(o["id"] == state["bid_order_id"] for o in open_orders)
-                                    
+
                                     if not bid_order_exists:
                                         print(f"[FIX] Bid order {state['bid_order_id']} no longer exists, clearing state")
                                         state["bid_order_id"] = None
                                         state["bid_price_live"] = None
                                         continue
-                                        
+
                                 except Exception as e:
                                     print(f"[WARN] Error verifying bid order existence: {e}")
                                     # Continue with update attempt if verification fails
-                                
+
                                 # Only update if order exists and price needs adjustment
                                 if (abs(state["bid_price_live"] - desired_bid_price) >= tick or bid_price_changed):
                                     updating_bid = True
@@ -489,7 +495,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                                         continue
                                 except Exception as e:
                                     print(f"[SAFETY] Error checking existing orders: {e}")
-                                
+
                                 updating_ask = True
                                 qty = _round_to(max(min_amount, ORDER_VALUE_USDT_SELL / desired_ask_price), amount_prec)
                                 print(f"[INFO] Creating ask order: {qty} @ {desired_ask_price}")
@@ -506,17 +512,17 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                                 try:
                                     open_orders = await mexc.fetch_open_orders(symbol)
                                     ask_order_exists = any(o["id"] == state["ask_order_id"] for o in open_orders)
-                                    
+
                                     if not ask_order_exists:
                                         print(f"[FIX] Ask order {state['ask_order_id']} no longer exists, clearing state")
                                         state["ask_order_id"] = None
                                         state["ask_price_live"] = None
                                         continue
-                                        
+
                                 except Exception as e:
                                     print(f"[WARN] Error verifying ask order existence: {e}")
                                     # Continue with update attempt if verification fails
-                                
+
                                 # Only update if order exists and price needs adjustment
                                 if (abs(state["ask_price_live"] - desired_ask_price) >= tick or ask_price_changed):
                                     updating_ask = True
@@ -531,14 +537,14 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                                         state["ask_price_live"] = new_price
                                         print(f"[INFO] Ask order updated: {new_id}")
                                     updating_ask = False
-                                
+
                     except Exception as e:
                         if shutdown_requested:
                             break
                         print(f"[ERROR] Book loop error: {e}")
                         print("[INFO] Waiting 1 second before retrying...")
                         await asyncio.sleep(1)
-                    
+
                     await asyncio.sleep(CHECK_INTERVAL_SEC)
 
             try:
@@ -547,12 +553,12 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                     asyncio.create_task(_book_loop()),
                     asyncio.create_task(_order_watcher(mexc, symbol, state))
                 ]
-                
+
                 done, pending = await asyncio.wait(
                     tasks,
                     return_when=asyncio.FIRST_COMPLETED
                 )
-                
+
                 if shutdown_requested:
                     for task in pending:
                         task.cancel()
@@ -560,7 +566,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                             await task
                         except asyncio.CancelledError:
                             pass
-                            
+
             except asyncio.CancelledError:
                 pass
             finally:
@@ -578,7 +584,7 @@ async def tighten_spread_rest(symbol: str = SYMBOL) -> None:
                         print("[WARN] Timeout closing connection")
                     except Exception as e:
                         print(f"[WARN] Error closing connection: {e}")
-                
+
         except Exception as e:
             if shutdown_requested:
                 break
@@ -590,7 +596,7 @@ if __name__ == "__main__":
     # Register signal handlers
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
-    
+
     try:
         asyncio.run(tighten_spread_rest())
     except KeyboardInterrupt:
